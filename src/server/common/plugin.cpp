@@ -353,10 +353,25 @@ void CefPlugin::HandleRequestJoin(const asio::ip::udp::endpoint& from, const Req
         return;
     }
 
-    if (official_ip != from_ip)
+    auto same_cgnat_slash16 = [](const std::string& a, const std::string& b) -> bool {
+        if (a == b) return true;
+        auto a1 = a.find('.');
+        auto b1 = b.find('.');
+        if (a1 == std::string::npos || b1 == std::string::npos) return false;
+        auto a2 = a.find('.', a1 + 1);
+        auto b2 = b.find('.', b1 + 1);
+        if (a2 == std::string::npos || b2 == std::string::npos) return false;
+        return a2 == b2 && a.compare(0, a2, b, 0, b2) == 0;
+    };
+
+    if (!same_cgnat_slash16(official_ip, from_ip))
     {
         LOG_WARN("RequestJoin dropped: IP mismatch (pid=%d, official=%s, from=%s)", playerid, official_ip.c_str(), from_ip.c_str());
         return;
+    }
+    if (official_ip != from_ip)
+    {
+        LOG_INFO("RequestJoin accepted via CGNAT /16 match (pid=%d, official=%s, from=%s)", playerid, official_ip.c_str(), from_ip.c_str());
     }
 
     LOG_INFO("RequestJoin pid=%d from=%s:%d", playerid, from_ip.c_str(), from_port);
