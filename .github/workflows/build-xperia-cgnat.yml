@@ -1,0 +1,101 @@
+name: Build XPERIA Cef.so (Linux x86)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [v1.4.2-cgnat]
+
+jobs:
+  build-linux-x86:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:20.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      CMAKE_VERSION: 3.31.10
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg --add-architecture i386 || true
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential ninja-build pkg-config \
+            curl zip unzip tar python3 binutils patch \
+            gcc-multilib g++-multilib linux-libc-dev:i386 \
+            autoconf automake libtool m4 gettext
+          curl -fsSL -o cmake.tar.gz "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          mkdir -p /opt/cmake
+          tar -xzf cmake.tar.gz -C /opt/cmake --strip-components=1
+          rm -f cmake.tar.gz
+          echo "/opt/cmake/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout code and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup vcpkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+          "${VCPKG_ROOT}/bootstrap-vcpkg.sh"
+
+      - name: Prepare 32-bit Linux toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/cmake"
+          cat > "${GITHUB_WORKSPACE}/cmake/linux-i386-toolchain.cmake" << 'EOF'
+          set(CMAKE_SYSTEM_NAME Linux)
+          set(CMAKE_SYSTEM_PROCESSOR x86)
+          set(CMAKE_C_FLAGS   "-m32" CACHE STRING "" FORCE)
+          set(CMAKE_CXX_FLAGS "-m32" CACHE STRING "" FORCE)
+          set(CMAKE_EXE_LINKER_FLAGS    "-m32" CACHE STRING "" FORCE)
+          set(CMAKE_SHARED_LINKER_FLAGS "-m32" CACHE STRING "" FORCE)
+          EOF
+
+      - name: vcpkg install
+        shell: bash
+        env:
+          VCPKG_FEATURE_FLAGS: manifests,binarycaching
+        run: |
+          set -euo pipefail
+          "${VCPKG_ROOT}/vcpkg" install --triplet x86-linux --feature-flags=manifests,binarycaching --x-feature=server
+
+      - name: Configure and Build ServerOmp x86
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -B build -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x86-linux \
+            -DVCPKG_FEATURE_FLAGS=manifests\;binarycaching \
+            -DVCPKG_MANIFEST_FEATURES=server \
+            -DDEV_ALL_TARGETS=OFF \
+            -DBUILD_CLIENT=OFF \
+            -DBUILD_SERVER_OMP=ON \
+            -DBUILD_SERVER_SAMP=OFF \
+            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/cmake/linux-i386-toolchain.cmake"
+          cmake --build build --config Release --target ServerOmp --parallel
+
+      - name: Stage Cef.so
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact-server
+          SO_PATH=$(find build -type f -name "Cef.so" -not -path "*/vcpkg_installed/*" -not -path "*/CMakeFiles/*" | head -n 1)
+          echo "Built: $SO_PATH"
+          ls -lh "$SO_PATH"
+          cp "$SO_PATH" artifact-server/Cef.so
+
+      - name: Upload Cef.so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xperia-cef-linux-x86
+          path: artifact-server/Cef.so
